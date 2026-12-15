@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0a1a22">
+  <title>Риболовля на карті світу</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="map"></div>
+
+  <!-- Верхня панель -->
+  <header id="topbar" class="glass">
+    <form id="search-form" autocomplete="off">
+      <input id="search-input" type="search" placeholder="Місто чи місце…" aria-label="Пошук місця" enterkeyhint="search">
+      <button type="submit" class="btn" aria-label="Знайти">🔍</button>
+      <button type="button" id="btn-geo" class="btn" aria-label="Моя геолокація">📍</button>
+    </form>
+    <div id="infobar">
+      <div id="water-info">
+        <strong id="water-name">Водойма не вибрана</strong>
+        <span id="water-type">Постав рибалку на березі</span>
+      </div>
+      <div id="money" aria-label="Баланс">💰 <b id="money-value">0</b></div>
+    </div>
+  </header>
+
+  <!-- Нижня частина -->
+  <div id="bottom">
+    <div id="status" class="glass" role="status"></div>
+    <div id="panel" class="glass">
+      <div id="baits" role="radiogroup" aria-label="Наживка"></div>
+      <div id="actions">
+        <button type="button" id="btn-relocate" class="btn">🧭 Змінити місце</button>
+        <button type="button" id="btn-keepnet" class="btn primary">🧺 Садок (<span id="keepnet-count">0</span>)</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" role="alert"></div>
+
+  <!-- Модальне вікно садка -->
+  <div id="modal-keepnet" class="modal" hidden>
+    <div class="modal-card glass">
+      <div class="modal-head">
+        <h2>Садок</h2>
+        <button type="button" id="btn-close-keepnet" class="btn" aria-label="Закрити">✕</button>
+      </div>
+      <div id="keepnet-summary"></div>
+      <ul id="keepnet-list"></ul>
+      <button type="button" id="btn-sell-all" class="btn primary wide">Продати весь улов</button>
+    </div>
+  </div>
+
+  <!-- Мінігра виважування -->
+  <div id="fight" class="overlay" hidden>
+    <div class="fight-card glass">
+      <div id="fight-title">Клює! Щось є на гачку</div>
+      <label class="bar-label">Натяг волосіні <span id="tension-text">35%</span></label>
+      <div class="bar tension"><div id="tension-fill"></div></div>
+      <label class="bar-label">Витягування <span id="progress-text">20%</span></label>
+      <div class="bar progress"><div id="progress-fill"></div></div>
+      <button type="button" id="btn-pull" class="pull">ТЯГНУТИ</button>
+      <p class="fight-hint">Тримай, щоб тягнути. Відпускай, коли натяг червоний.</p>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="data.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>
