@@ -128,30 +128,25 @@
 
   // ---------- детектор водойми (Overpass) ----------
   async function overpass(query) {
-    const ctls = [];
-    const attempts = OVERPASS.map(async (url) => {
+    for (const url of OVERPASS) {
       const ctl = new AbortController();
-      ctls.push(ctl);
-      const timer = setTimeout(() => ctl.abort(), 25000);
+      const timer = setTimeout(() => ctl.abort(), 5000);
       try {
-        const res = await fetch(url + '?data=' + encodeURIComponent(query), { signal: ctl.signal });
-        if (!res.ok) throw new Error(new URL(url).host + ': HTTP ' + res.status);
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+          body: 'data=' + encodeURIComponent(query),
+          signal: ctl.signal
+        });
+        clearTimeout(timer);
+        if (!res.ok) continue;
         const json = await res.json();
-        if (!json || !Array.isArray(json.elements)) throw new Error(new URL(url).host + ': порожня відповідь');
-        return json;
+        if (json && Array.isArray(json.elements)) return json;
       } catch (e) {
-        throw new Error(e.name === 'AbortError' ? new URL(url).host + ': таймаут' : (e.message || String(e)));
-      } finally { clearTimeout(timer); }
-    });
-    try {
-      const data = await Promise.any(attempts);
-      ctls.forEach((c) => c.abort()); // зупиняємо повільніші дзеркала
-      return data;
-    } catch (agg) {
-      const reasons = (agg.errors || []).map((e) => e.message).join('; ');
-      console.error('Overpass:', reasons);
-      throw new Error(reasons || 'мережа недоступна');
+        clearTimeout(timer);
+      }
     }
+    return null;
   }
 
   function classify(t) {
@@ -161,24 +156,23 @@
     return 'lake';
   }
 
-  // Повертає { name, type } або null, якщо це суша. Кидає помилку при збої мережі.
   async function detectWater(latlng) {
-    const key = latlng.lat.toFixed(5) + ',' + latlng.lng.toFixed(5);
+    const key = latlng.lat.toFixed(4) + ',' + latlng.lng.toFixed(4);
     if (waterCache.has(key)) return waterCache.get(key);
     const { lat, lng } = latlng;
-    const q = `[out:json][timeout:25];
-is_in(${lat},${lng})->.a;
+    const q = `[out:json][timeout:5];
 (
-  area.a["natural"="water"];
-  area.a["waterway"="riverbank"];
-  area.a["landuse"="reservoir"];
-  area.a["natural"="bay"];
-  way(around:25,${lat},${lng})["waterway"~"^(river|stream|canal)$"];
-  way(around:25,${lat},${lng})["natural"="water"];
-  way(around:25,${lat},${lng})["natural"="coastline"];
+  way(around:45,${lat},${lng})["natural"="water"];
+  relation(around:45,${lat},${lng})["natural"="water"];
+  way(around:45,${lat},${lng})["waterway"~"^(river|stream|canal)$"];
+  way(around:45,${lat},${lng})["natural"="coastline"];
 );
-out tags;`;
+out tags 5;`;
     const data = await overpass(q);
+    if (!data) {
+      toast('Сервер карт зайнятий — ввімкнено автономний режим', '', 3000);
+      return { name: 'Невідома водойма', type: 'lake' };
+    }
     const els = (data.elements || []).filter((e) => e.tags);
     let result = null;
     if (els.length) {
