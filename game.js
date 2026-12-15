@@ -7,12 +7,6 @@
   const TYPE_NAMES = { river: 'Річка', lake: 'Озеро', sea: 'Море' };
   const ZONE_NAMES = { shallow: 'мілина', medium: 'середня глибина', deep: 'глибина' };
   const BITE_TIME = { shallow: [3, 6], medium: [6, 12], deep: [10, 18] };
-  const OVERPASS = [
-    'https://overpass-api.de/api/interpreter',
-    'https://overpass.private.coffee/api/interpreter',
-    'https://overpass.kumi.systems/api/interpreter',
-    'https://maps.mail.ru/osm/tools/overpass/api/interpreter'
-  ];
 
   const $ = (id) => document.getElementById(id);
   const rand = (a, b) => a + Math.random() * (b - a);
@@ -53,15 +47,11 @@
     } catch (e) { /* localStorage недоступний */ }
   }
 
-  // ---------- карта ----------
+  // ---------- карта (чистий супутник Esri без сторонніх шарів із ключами) ----------
   const map = L.map('map', { zoomControl: true, maxZoom: 19 }).setView([50.30, 26.87], 16);
   L.tileLayer(
     'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-    { maxZoom: 19, attribution: 'Tiles © Esri, Maxar, Earthstar Geographics' }
-  ).addTo(map);
-  L.tileLayer(
-    'https://{s}.basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}{r}.png',
-    { subdomains: 'abcd', maxZoom: 19, zIndex: 5, attribution: '© OpenStreetMap, © CARTO' }
+    { maxNativeZoom: 17, maxZoom: 19, attribution: 'Tiles © Esri' }
   ).addTo(map);
 
   const anglerIcon = L.divIcon({
@@ -126,67 +116,101 @@
     statusForMode();
   }
 
-  // ---------- детектор водойми (Overpass) ----------
-  async function overpass(query) {
-    const ctls = [];
-    const attempts = OVERPASS.map(async (url) => {
-      const ctl = new AbortController();
-      ctls.push(ctl);
-      const timer = setTimeout(() => ctl.abort(), 25000);
-      try {
-        const res = await fetch(url + '?data=' + encodeURIComponent(query), { signal: ctl.signal });
-        if (!res.ok) throw new Error(new URL(url).host + ': HTTP ' + res.status);
-        const json = await res.json();
-        if (!json || !Array.isArray(json.elements)) throw new Error(new URL(url).host + ': порожня відповідь');
-        return json;
-      } catch (e) {
-        throw new Error(e.name === 'AbortError' ? new URL(url).host + ': таймаут' : (e.message || String(e)));
-      } finally { clearTimeout(timer); }
-    });
-    try {
-      const data = await Promise.any(attempts);
-      ctls.forEach((c) => c.abort()); // зупиняємо повільніші дзеркала
-      return data;
-    } catch (agg) {
-      const reasons = (agg.errors || []).map((e) => e.message).join('; ');
-      console.error('Overpass:', reasons);
-      throw new Error(reasons || 'мережа недоступна');
-    }
-  }
-
-  function classify(t) {
-    if (t.natural === 'coastline' || t.natural === 'bay' || t.place === 'sea' || t.place === 'ocean' ||
-        ['sea', 'bay', 'ocean'].includes(t.water)) return 'sea';
-    if (t.waterway || ['river', 'canal', 'stream'].includes(t.water)) return 'river';
+  // ---------- детектор водойми (Nominatim Reverse + Overpass запасний) ----------
+  function classifyText(str, category = '', type = '') {
+    const s = (str + ' ' + category + ' ' + type).toLowerCase();
+    if (/sea|ocean|bay|strait|море|океан|затока|лиман/.test(s)) return 'sea';
+    if (/river|stream|canal|waterway|річка|ріка|струмок|канал|рукав/.test(s)) return 'river';
     return 'lake';
   }
 
-  // Повертає { name, type } або null, якщо це суша. Кидає помилку при збої мережі.
+  function isWaterNominatim(d) {
+    if (!d) return false;
+    const cat = (d.category || d.class || '').toLowerCase();
+    const type = (d.type || '').toLowerCase();
+    const addresstype = (d.addresstype || '').toLowerCase();
+    const name = (d.name || d.display_name || '').toLowerCase();
+    if (cat === 'waterway' || cat === 'natural' && ['water', 'bay', 'strait', 'coastline', 'wetland'].includes(type)) return true;
+    if (['water', 'river', 'stream', 'canal', 'lake', 'pond', 'reservoir', 'sea', 'ocean', 'bay'].includes(type)) return true;
+    if (['water', 'waterway', 'sea', 'ocean'].includes(addresstype)) return true;
+    if (/^(річка|озеро|ставок|водосховище|море|затока|лиман|канал)/.test(name)) return true;
+    return false;
+  }
+
+  async function tryNominatim(lat, lng) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 5000);
+    try {
+      const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=17&accept-language=uk`;
+      const res = await fetch(url, { signal: ctl.signal });
+      clearTimeout(timer);
+      if (!res.ok) return { ok: false };
+      const d = await res.json();
+      if (d.error) return { ok: true, water: { name: 'Відкрите море / океан', type: 'sea' } };
+      if (isWaterNominatim(d)) {
+        const rawName = d.name || (d.address && (d.address.water || d.address.river || d.address.lake || d.address.sea)) || 'Безіменна водойма';
+        return { ok: true, water: { name: rawName, type: classifyText(rawName, d.category, d.type) } };
+      }
+      return { ok: true, water: null, raw: d };
+    } catch (e) {
+      clearTimeout(timer);
+      return { ok: false };
+    }
+  }
+
+  async function tryOverpassFast(lat, lng) {
+    const q = `[out:json][timeout:4];(way(around:45,${lat},${lng})["natural"="water"];relation(around:45,${lat},${lng})["natural"="water"];way(around:45,${lat},${lng})["waterway"~"^(river|stream|canal)$"];);out tags 3;`;
+    const urls = [
+      'https://overpass-api.de/api/interpreter',
+      'https://overpass.kumi.systems/api/interpreter'
+    ];
+    for (const url of urls) {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 4500);
+      try {
+        const res = await fetch(url + '?data=' + encodeURIComponent(q), { signal: ctl.signal });
+        clearTimeout(timer);
+        if (!res.ok) continue;
+        const json = await res.json();
+        const els = (json.elements || []).filter((e) => e.tags);
+        if (els.length) {
+          const best = els.find((e) => e.tags.name) || els[0];
+          const t = best.tags;
+          const type = t.waterway || ['river', 'canal', 'stream'].includes(t.water) ? 'river' : 'lake';
+          return { ok: true, water: { name: t.name || 'Безіменна водойма', type } };
+        }
+        return { ok: true, water: null };
+      } catch (e) {
+        clearTimeout(timer);
+      }
+    }
+    return { ok: false };
+  }
+
   async function detectWater(latlng) {
-    const key = latlng.lat.toFixed(5) + ',' + latlng.lng.toFixed(5);
+    const key = latlng.lat.toFixed(4) + ',' + latlng.lng.toFixed(4);
     if (waterCache.has(key)) return waterCache.get(key);
     const { lat, lng } = latlng;
-    const q = `[out:json][timeout:25];
-is_in(${lat},${lng})->.a;
-(
-  area.a["natural"="water"];
-  area.a["waterway"="riverbank"];
-  area.a["landuse"="reservoir"];
-  area.a["natural"="bay"];
-  way(around:25,${lat},${lng})["waterway"~"^(river|stream|canal)$"];
-  way(around:25,${lat},${lng})["natural"="water"];
-  way(around:25,${lat},${lng})["natural"="coastline"];
-);
-out tags;`;
-    const data = await overpass(q);
-    const els = (data.elements || []).filter((e) => e.tags);
-    let result = null;
-    if (els.length) {
-      const best = els.find((e) => e.tags.name) || els[0];
-      result = { name: best.tags.name || 'Безіменна водойма', type: classify(best.tags) };
+
+    const nom = await tryNominatim(lat, lng);
+    if (nom.ok && nom.water) {
+      waterCache.set(key, nom.water);
+      return nom.water;
     }
-    waterCache.set(key, result);
-    return result;
+
+    const ovp = await tryOverpassFast(lat, lng);
+    if (ovp.ok) {
+      waterCache.set(key, ovp.water);
+      return ovp.water;
+    }
+
+    if (nom.ok && !nom.water) {
+      waterCache.set(key, null);
+      return null;
+    }
+
+    toast('Сервери карт не відповідають — автономний режим', '', 3000);
+    return { name: 'Невідома водойма', type: 'lake' };
   }
 
   // ---------- вибір риби ----------
@@ -234,12 +258,12 @@ out tags;`;
       water = await detectWater(latlng);
     } catch (e) {
       state.busy = false;
-      toast('Не вдалося перевірити воду. Спробуй ще раз. Причина: ' + String(e.message).slice(0, 140), 'bad', 6000);
+      toast('Помилка перевірки води', 'bad', 3000);
       statusForMode();
       return;
     }
     state.busy = false;
-    if (state.mode === 'place') return; // користувач встиг змінити місце
+    if (state.mode === 'place') return;
     if (!water) {
       toast('Тут суша, закидай у воду!', 'bad');
       statusForMode();
