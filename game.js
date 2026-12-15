@@ -9,7 +9,9 @@
   const BITE_TIME = { shallow: [3, 6], medium: [6, 12], deep: [10, 18] };
   const OVERPASS = [
     'https://overpass-api.de/api/interpreter',
-    'https://overpass.kumi.systems/api/interpreter'
+    'https://overpass.private.coffee/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter',
+    'https://maps.mail.ru/osm/tools/overpass/api/interpreter'
   ];
 
   const $ = (id) => document.getElementById(id);
@@ -126,23 +128,30 @@
 
   // ---------- детектор водойми (Overpass) ----------
   async function overpass(query) {
-    let lastErr;
-    for (const url of OVERPASS) {
+    const ctls = [];
+    const attempts = OVERPASS.map(async (url) => {
+      const ctl = new AbortController();
+      ctls.push(ctl);
+      const timer = setTimeout(() => ctl.abort(), 25000);
       try {
-        const ctl = new AbortController();
-        const timer = setTimeout(() => ctl.abort(), 14000);
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: 'data=' + encodeURIComponent(query),
-          signal: ctl.signal
-        });
-        clearTimeout(timer);
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        return await res.json();
-      } catch (e) { lastErr = e; }
+        const res = await fetch(url + '?data=' + encodeURIComponent(query), { signal: ctl.signal });
+        if (!res.ok) throw new Error(new URL(url).host + ': HTTP ' + res.status);
+        const json = await res.json();
+        if (!json || !Array.isArray(json.elements)) throw new Error(new URL(url).host + ': порожня відповідь');
+        return json;
+      } catch (e) {
+        throw new Error(e.name === 'AbortError' ? new URL(url).host + ': таймаут' : (e.message || String(e)));
+      } finally { clearTimeout(timer); }
+    });
+    try {
+      const data = await Promise.any(attempts);
+      ctls.forEach((c) => c.abort()); // зупиняємо повільніші дзеркала
+      return data;
+    } catch (agg) {
+      const reasons = (agg.errors || []).map((e) => e.message).join('; ');
+      console.error('Overpass:', reasons);
+      throw new Error(reasons || 'мережа недоступна');
     }
-    throw lastErr;
   }
 
   function classify(t) {
@@ -157,7 +166,7 @@
     const key = latlng.lat.toFixed(5) + ',' + latlng.lng.toFixed(5);
     if (waterCache.has(key)) return waterCache.get(key);
     const { lat, lng } = latlng;
-    const q = `[out:json][timeout:15];
+    const q = `[out:json][timeout:25];
 is_in(${lat},${lng})->.a;
 (
   area.a["natural"="water"];
@@ -225,7 +234,7 @@ out tags;`;
       water = await detectWater(latlng);
     } catch (e) {
       state.busy = false;
-      toast('Не вдалося перевірити воду (Overpass недоступний). Спробуй ще раз', 'bad', 3800);
+      toast('Не вдалося перевірити воду. Спробуй ще раз. Причина: ' + String(e.message).slice(0, 140), 'bad', 6000);
       statusForMode();
       return;
     }
