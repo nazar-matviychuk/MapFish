@@ -33,8 +33,17 @@
     <div id="panel" class="glass">
       <div id="baits" role="radiogroup" aria-label="Наживка"></div>
       <div id="actions">
-        <button type="button" id="btn-relocate" class="btn">🧭 Змінити місце</button>
-        <button type="button" id="btn-keepnet" class="btn primary">🧺 Садок (<span id="keepnet-count">0</span>)</button>
+        <button type="button" id="btn-draw" class="btn span3">🖍 Окреслити водойму</button>
+        <button type="button" id="btn-ponds" class="btn span3">🌊 Мої водойми</button>
+        <button type="button" id="btn-relocate" class="btn span2">🧭 Змінити місце</button>
+        <button type="button" id="btn-keepnet" class="btn primary span2">🧺 Садок (<span id="keepnet-count">0</span>)</button>
+        <button type="button" id="btn-shop" class="btn span2">🛒 Магазин</button>
+      </div>
+      <div id="draw-actions">
+        <button type="button" id="btn-draw-undo" class="btn">↶ Назад</button>
+        <button type="button" id="btn-draw-reset" class="btn">Скинути</button>
+        <button type="button" id="btn-draw-exit" class="btn">✕ Вийти</button>
+        <button type="button" id="btn-draw-done" class="btn primary">✔ Готово</button>
       </div>
     </div>
   </div>
@@ -51,6 +60,58 @@
       <div id="keepnet-summary"></div>
       <ul id="keepnet-list"></ul>
       <button type="button" id="btn-sell-all" class="btn primary wide">Продати весь улов</button>
+    </div>
+  </div>
+
+  <!-- Створення водойми -->
+  <div id="modal-pond" class="modal" hidden>
+    <div class="modal-card glass">
+      <div class="modal-head"><h2>Нова водойма</h2></div>
+      <div id="pond-area" class="big-area"></div>
+      <label class="field">Назва
+        <input id="pond-name" type="text" maxlength="40" autocomplete="off">
+      </label>
+      <label class="field">Тип
+        <select id="pond-type">
+          <option value="lake">Озеро / Ставок</option>
+          <option value="river">Річка</option>
+          <option value="sea">Море</option>
+        </select>
+      </label>
+      <label class="field">Глибина
+        <select id="pond-depth">
+          <option value="shallow">Мілка</option>
+          <option value="medium" selected>Середня</option>
+          <option value="deep">Глибока</option>
+        </select>
+      </label>
+      <div class="btn-row">
+        <button type="button" id="btn-pond-cancel" class="btn">Назад</button>
+        <button type="button" id="btn-pond-create" class="btn primary">Створити</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Мої водойми -->
+  <div id="modal-ponds" class="modal" hidden>
+    <div class="modal-card glass">
+      <div class="modal-head">
+        <h2>Мої водойми</h2>
+        <button type="button" id="btn-close-ponds" class="btn" aria-label="Закрити">✕</button>
+      </div>
+      <ul id="ponds-list" class="list"></ul>
+    </div>
+  </div>
+
+  <!-- Магазин -->
+  <div id="modal-shop" class="modal" hidden>
+    <div class="modal-card glass">
+      <div class="modal-head">
+        <h2>Магазин снастей</h2>
+        <button type="button" id="btn-close-shop" class="btn" aria-label="Закрити">✕</button>
+      </div>
+      <div id="shop-balance"></div>
+      <ul id="shop-list" class="list"></ul>
     </div>
   </div>
 
