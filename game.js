@@ -2,39 +2,50 @@
   'use strict';
 
   const { fish: FISH, baits: BAITS } = GAME_DATA;
-  const MAX_CAST = 50;
   const SAVE_KEY = 'fishing-sat-game-v1';
-  const TYPE_NAMES = { river: 'Річка', lake: 'Озеро', sea: 'Море' };
-  const ZONE_NAMES = { shallow: 'мілина', medium: 'середня глибина', deep: 'глибина' };
+  const TYPE_NAMES = { river: 'Річка', lake: 'Озеро / Ставок', sea: 'Море' };
+  const DEPTH_NAMES = { shallow: 'Мілка', medium: 'Середня', deep: 'Глибока' };
   const BITE_TIME = { shallow: [3, 6], medium: [6, 12], deep: [10, 18] };
-  const OVERPASS = [
-    'https://overpass-api.de/api/interpreter',
-    'https://overpass.private.coffee/api/interpreter',
-    'https://overpass.kumi.systems/api/interpreter',
-    'https://maps.mail.ru/osm/tools/overpass/api/interpreter'
+  const RODS = [
+    { lvl: 1, name: 'Базова махова вудка',          range: 25,  price: 0 },
+    { lvl: 2, name: 'Телескопічна вудка',           range: 45,  price: 150 },
+    { lvl: 3, name: 'Матчева / джигова снасть',     range: 70,  price: 500 },
+    { lvl: 4, name: 'Карповий фідер',               range: 100, price: 1500 },
+    { lvl: 5, name: 'Серфова далекобійна снасть',   range: 150, price: 4000 }
   ];
+  const NO_POND_MSG = 'Тут суша або неокреслена вода! Натисни "Окреслити водойму", щоб створити місце для риболовлі';
 
   const $ = (id) => document.getElementById(id);
   const rand = (a, b) => a + Math.random() * (b - a);
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+  const rad = (d) => d * Math.PI / 180;
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmtKg = (n) => n.toFixed(2).replace('.', ',') + ' кг';
+  const fmtArea = (m2) => {
+    const ha = (m2 / 10000).toFixed(2).replace('.', ',');
+    return `${Math.round(m2).toLocaleString('uk-UA')} м² (${ha} га)`;
+  };
+  const maxCast = () => RODS[state.rod - 1].range;
 
   // ---------- стан ----------
   const state = {
-    mode: 'place',      // place | cast | wait | fight
-    busy: false,        // триває перевірка води
+    mode: 'place',      // place | cast | wait | fight | draw
     angler: null,       // L.LatLng рибалки
     bait: 'worm',
     money: 0,
     keepnet: [],
+    ponds: [],          // створені гравцем водойми
+    pondSeq: 0,
+    rod: 1,
+    castPondId: null,
     biteTimer: null,
     hooked: null,
     fight: null
   };
   const layers = { angler: null, float: null, line: null };
-  const waterCache = new Map();
+  const pondLayers = new Map(); // id -> { poly, label }
+  const draw = { pts: [], poly: null, dots: null, pending: null };
 
   function load() {
     try {
@@ -43,25 +54,27 @@
       state.money = Number(s.money) || 0;
       state.keepnet = Array.isArray(s.keepnet) ? s.keepnet : [];
       if (BAITS.some((b) => b.id === s.bait)) state.bait = s.bait;
+      state.ponds = Array.isArray(s.ponds) ? s.ponds.filter((p) =>
+        p && Array.isArray(p.latlngs) && p.latlngs.length >= 3 && p.pop) : [];
+      state.pondSeq = Number(s.pondSeq) || state.ponds.length;
+      const r = Number(s.rod);
+      state.rod = r >= 1 && r <= RODS.length ? Math.floor(r) : 1;
     } catch (e) { /* пошкоджене збереження — ігноруємо */ }
   }
   function save() {
     try {
       localStorage.setItem(SAVE_KEY, JSON.stringify({
-        money: state.money, keepnet: state.keepnet, bait: state.bait
+        money: state.money, keepnet: state.keepnet, bait: state.bait,
+        ponds: state.ponds, pondSeq: state.pondSeq, rod: state.rod
       }));
     } catch (e) { /* localStorage недоступний */ }
   }
 
-  // ---------- карта ----------
+  // ---------- карта (чистий супутник Esri без сторонніх шарів із ключами) ----------
   const map = L.map('map', { zoomControl: true, maxZoom: 19 }).setView([50.30, 26.87], 16);
   L.tileLayer(
     'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-    { maxZoom: 19, attribution: 'Tiles © Esri, Maxar, Earthstar Geographics' }
-  ).addTo(map);
-  L.tileLayer(
-    'https://{s}.basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}{r}.png',
-    { subdomains: 'abcd', maxZoom: 19, zIndex: 5, attribution: '© OpenStreetMap, © CARTO' }
+    { maxNativeZoom: 17, maxZoom: 19, attribution: 'Tiles © Esri' }
   ).addTo(map);
 
   const anglerIcon = L.divIcon({
@@ -84,11 +97,22 @@
   function updateMoney() { $('money-value').textContent = state.money.toLocaleString('uk-UA'); }
   function updateCount() { $('keepnet-count').textContent = state.keepnet.length; }
   function vibrate(p) { if (navigator.vibrate) { try { navigator.vibrate(p); } catch (e) { /* ignore */ } } }
+  const show = (id) => { $(id).hidden = false; };
+  const hide = (id) => { $(id).hidden = true; };
+
+  function resetWaterInfo() {
+    $('water-name').textContent = 'Водойма не вибрана';
+    $('water-type').textContent = state.angler ? 'Закинь поплавок у свою водойму' : 'Постав рибалку на березі';
+  }
 
   function statusForMode() {
-    if (state.mode === 'place') setStatus('Торкнись берега, щоб поставити рибалку');
-    else if (state.mode === 'cast') setStatus('Торкнись води (до 50 м від рибалки), щоб закинути');
-    else if (state.mode === 'wait') setStatus('Чекаємо на клювання…');
+    if (state.mode === 'place') {
+      setStatus(state.ponds.length
+        ? 'Торкнись берега, щоб поставити рибалку'
+        : 'Спершу натисни «Окреслити водойму» і обведи воду на карті');
+    } else if (state.mode === 'cast') {
+      setStatus(`Торкнись окресленої води (до ${maxCast()} м від рибалки), щоб закинути`);
+    } else if (state.mode === 'wait') setStatus('Чекаємо на клювання…');
   }
 
   function renderBaits() {
@@ -113,6 +137,7 @@
     clearTimeout(state.biteTimer);
     state.biteTimer = null;
     state.hooked = null;
+    state.castPondId = null;
     if (layers.float) { map.removeLayer(layers.float); layers.float = null; }
     if (layers.line) { map.removeLayer(layers.line); layers.line = null; }
   }
@@ -123,150 +148,328 @@
     state.angler = latlng;
     layers.angler = L.marker(latlng, { icon: anglerIcon, interactive: false, keyboard: false }).addTo(map);
     state.mode = 'cast';
+    resetWaterInfo();
     statusForMode();
   }
 
-  // ---------- детектор водойми (Overpass) ----------
-  async function overpass(query) {
-    const ctls = [];
-    const attempts = OVERPASS.map(async (url) => {
-      const ctl = new AbortController();
-      ctls.push(ctl);
-      const timer = setTimeout(() => ctl.abort(), 25000);
-      try {
-        const res = await fetch(url + '?data=' + encodeURIComponent(query), { signal: ctl.signal });
-        if (!res.ok) throw new Error(new URL(url).host + ': HTTP ' + res.status);
-        const json = await res.json();
-        if (!json || !Array.isArray(json.elements)) throw new Error(new URL(url).host + ': порожня відповідь');
-        return json;
-      } catch (e) {
-        throw new Error(e.name === 'AbortError' ? new URL(url).host + ': таймаут' : (e.message || String(e)));
-      } finally { clearTimeout(timer); }
-    });
-    try {
-      const data = await Promise.any(attempts);
-      ctls.forEach((c) => c.abort()); // зупиняємо повільніші дзеркала
-      return data;
-    } catch (agg) {
-      const reasons = (agg.errors || []).map((e) => e.message).join('; ');
-      console.error('Overpass:', reasons);
-      throw new Error(reasons || 'мережа недоступна');
+  // ---------- геометрія: площа та Point-in-Polygon ----------
+  const EARTH_R = 6378137;
+
+  // Сферична формула площі (Chamberlain–Duquette), точки: [{lat, lng}]
+  function polygonArea(pts) {
+    let sum = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length];
+      sum += rad(b.lng - a.lng) * (2 + Math.sin(rad(a.lat)) + Math.sin(rad(b.lat)));
     }
+    return Math.abs(sum * EARTH_R * EARTH_R / 2);
   }
 
-  function classify(t) {
-    if (t.natural === 'coastline' || t.natural === 'bay' || t.place === 'sea' || t.place === 'ocean' ||
-        ['sea', 'bay', 'ocean'].includes(t.water)) return 'sea';
-    if (t.waterway || ['river', 'canal', 'stream'].includes(t.water)) return 'river';
-    return 'lake';
-  }
-
-  // Повертає { name, type } або null, якщо це суша. Кидає помилку при збої мережі.
-  async function detectWater(latlng) {
-    const key = latlng.lat.toFixed(5) + ',' + latlng.lng.toFixed(5);
-    if (waterCache.has(key)) return waterCache.get(key);
-    const { lat, lng } = latlng;
-    const q = `[out:json][timeout:25];
-is_in(${lat},${lng})->.a;
-(
-  area.a["natural"="water"];
-  area.a["waterway"="riverbank"];
-  area.a["landuse"="reservoir"];
-  area.a["natural"="bay"];
-  way(around:25,${lat},${lng})["waterway"~"^(river|stream|canal)$"];
-  way(around:25,${lat},${lng})["natural"="water"];
-  way(around:25,${lat},${lng})["natural"="coastline"];
-);
-out tags;`;
-    const data = await overpass(q);
-    const els = (data.elements || []).filter((e) => e.tags);
-    let result = null;
-    if (els.length) {
-      const best = els.find((e) => e.tags.name) || els[0];
-      result = { name: best.tags.name || 'Безіменна водойма', type: classify(best.tags) };
+  // Ray casting; полігон: [[lat, lng], ...]
+  function pointInPolygon(lat, lng, poly) {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const yi = poly[i][0], xi = poly[i][1], yj = poly[j][0], xj = poly[j][1];
+      if ((yi > lat) !== (yj > lat) && lng < (xj - xi) * (lat - yi) / (yj - yi) + xi) inside = !inside;
     }
-    waterCache.set(key, result);
-    return result;
+    return inside;
   }
 
-  // ---------- вибір риби ----------
-  const AFFINITY = {
-    shallow: { shallow: 6, medium: 1.5, deep: 0.3 },
-    medium:  { shallow: 1.5, medium: 6, deep: 1.5 },
-    deep:    { shallow: 0.3, medium: 1.5, deep: 6 }
-  };
+  function findPond(latlng) {
+    // менша водойма має пріоритет, якщо контури перекриваються
+    return state.ponds
+      .filter((p) => pointInPolygon(latlng.lat, latlng.lng, p.latlngs))
+      .sort((a, b) => a.area - b.area)[0] || null;
+  }
+
+  // ---------- процедурна екосистема ----------
   function climate(lat) {
     const a = Math.abs(lat);
     if (a >= 58) return 'northern';
     if (a <= 23.5) return 'tropical';
     return 'temperate';
   }
-  function pickFish(type, lat, zone, bait) {
-    const byType = FISH[type] || FISH.lake;
-    const list = byType[climate(lat)] || byType.temperate;
-    const w = list.map((f) =>
-      AFFINITY[zone][f.depthZone] * (f.baits.includes(bait) ? 1 : 0.2) * (f.chance ?? 1));
+  const sizeClass = (area) => (area < 5000 ? 'small' : area > 50000 ? 'large' : 'medium');
+
+  function speciesList(pond) {
+    const byType = FISH[pond.type] || FISH.lake;
+    return byType[pond.climate] || byType.temperate;
+  }
+
+  function generatePopulation(list, area, eldorado) {
+    const size = sizeClass(area);
+    const pop = {};
+    list.forEach((f) => {
+      let c = 100 / f.pricePerKg;                       // дешева риба = висока популяція
+      const cheap = f.pricePerKg <= 70;
+      const rich = f.pricePerKg >= 150;
+      const big = rich || f.maxWeight >= 10 || f.baits.includes('wobbler');
+      if (size === 'small') {
+        if (cheap) c *= 1.5;
+        if (rich) c *= 0.2; else if (big) c *= 0.5;
+      } else if (size === 'large') {
+        if (big) c *= 2.2; else if (cheap) c *= 0.8;
+      }
+      if (eldorado && rich) c *= 4;                     // «Ельдорадо»
+      c *= rand(0.6, 1.4);                              // унікальність водойми
+      pop[f.name] = Math.round(c * 1000) / 1000;
+    });
+    Object.keys(pop).forEach((n) => {                   // деякі види можуть бути відсутні
+      if (Object.keys(pop).length > 3 && Math.random() < 0.12) delete pop[n];
+    });
+    return pop;
+  }
+
+  const AFFINITY = {
+    shallow: { shallow: 6, medium: 1.5, deep: 0.3 },
+    medium:  { shallow: 1.5, medium: 6, deep: 1.5 },
+    deep:    { shallow: 0.3, medium: 1.5, deep: 6 }
+  };
+
+  function pickFish(pond, dist, bait) {
+    const list = speciesList(pond).filter((f) => pond.pop[f.name] > 0);
+    if (!list.length) return speciesList(pond)[0];
+    const w = list.map((f) => pond.pop[f.name]
+      * AFFINITY[pond.depth][f.depthZone]
+      * (f.baits.includes(bait) ? 1 : 0.2)
+      * (f.depthZone === 'deep' ? 1 + dist / 100 : 1));   // далі від берега — більше глибинної риби
     let r = Math.random() * w.reduce((a, b) => a + b, 0);
     for (let i = 0; i < list.length; i++) { r -= w[i]; if (r <= 0) return list[i]; }
     return list[list.length - 1];
   }
-  function rollWeight(f) {
-    let w = f.minWeight + (f.maxWeight - f.minWeight) * Math.pow(Math.random(), 2.2);
-    const trophy = Math.random() < 0.06;
+
+  function rollWeight(f, pond) {
+    const size = sizeClass(pond.area);
+    const exp = size === 'small' ? 3 : size === 'large' ? 1.6 : 2.2;
+    let w = f.minWeight + (f.maxWeight - f.minWeight) * Math.pow(Math.random(), exp);
+    let chance = 0.06 * (size === 'small' ? 0.3 : size === 'large' ? 1.8 : 1);
+    if (pond.eldorado) chance *= 1.5;
+    const trophy = Math.random() < chance;
     if (trophy) w *= 1.3;
     return { weight: Math.max(0.01, Math.round(w * 100) / 100), trophy };
   }
 
-  // ---------- закид ----------
-  async function cast(latlng) {
-    if (state.busy) return;
+  // ---------- водойми: малювання ----------
+  function renderPond(p) {
+    const poly = L.polygon(p.latlngs, {
+      color: '#4aa8ff', weight: 2, fillColor: '#2f80ff', fillOpacity: 0.28, interactive: false
+    }).addTo(map);
+    const label = L.marker(poly.getBounds().getCenter(), {
+      icon: L.divIcon({ className: 'pond-label', html: esc(p.name), iconSize: null }),
+      interactive: false, keyboard: false
+    }).addTo(map);
+    pondLayers.set(p.id, { poly, label });
+  }
+
+  function updateDraw() {
+    if (!draw.poly) return;
+    draw.poly.setLatLngs(draw.pts);
+    draw.dots.clearLayers();
+    draw.pts.forEach((ll, i) => L.circleMarker(ll, {
+      radius: i === 0 ? 8 : 5, color: '#fff', weight: 2, fillColor: '#ffd166', fillOpacity: 1, interactive: false
+    }).addTo(draw.dots));
+    const n = draw.pts.length;
+    if (n < 3) setStatus(`Точок: ${n}. Торкайся карти по краю води (мінімум 3)`);
+    else setStatus(`Точок: ${n} · площа ≈ ${fmtArea(polygonArea(draw.pts))}`);
+  }
+
+  function startDraw() {
+    if (state.fight) return;
+    clearCast();
+    state.mode = 'draw';
+    draw.pts = [];
+    draw.poly = L.polygon([], {
+      color: '#ffd166', weight: 2, dashArray: '6 4', fillColor: '#ffd166', fillOpacity: 0.15, interactive: false
+    }).addTo(map);
+    draw.dots = L.layerGroup().addTo(map);
+    $('panel').classList.add('drawing');
+    updateDraw();
+  }
+
+  function exitDraw() {
+    if (draw.poly) map.removeLayer(draw.poly);
+    if (draw.dots) map.removeLayer(draw.dots);
+    draw.poly = draw.dots = null;
+    draw.pts = [];
+    draw.pending = null;
+    $('panel').classList.remove('drawing');
+    state.mode = state.angler ? 'cast' : 'place';
+    statusForMode();
+  }
+
+  $('btn-draw').addEventListener('click', startDraw);
+  $('btn-draw-undo').addEventListener('click', () => { draw.pts.pop(); updateDraw(); });
+  $('btn-draw-reset').addEventListener('click', () => { draw.pts = []; updateDraw(); });
+  $('btn-draw-exit').addEventListener('click', exitDraw);
+  $('btn-draw-done').addEventListener('click', () => {
+    if (draw.pts.length < 3) { toast('Потрібно щонайменше 3 точки', 'bad'); return; }
+    draw.pending = draw.pts.map((ll) => ({ lat: ll.lat, lng: ll.lng }));
+    const area = polygonArea(draw.pending);
+    $('pond-area').innerHTML = `${fmtArea(area)}<small>Реальна площа окресленої ділянки</small>`;
+    $('pond-name').value = `Водойма #${state.pondSeq + 1}`;
+    $('pond-type').value = 'lake';
+    $('pond-depth').value = 'medium';
+    show('modal-pond');
+  });
+  $('btn-pond-cancel').addEventListener('click', () => hide('modal-pond'));
+  $('btn-pond-create').addEventListener('click', () => {
+    if (!draw.pending) return;
+    const pts = draw.pending;
+    const area = polygonArea(pts);
+    const type = $('pond-type').value;
+    const avgLat = pts.reduce((s, p) => s + p.lat, 0) / pts.length;
+    const clim = climate(avgLat);
+    const eldorado = Math.random() < 0.12;
+    state.pondSeq += 1;
+    const pond = {
+      id: 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+      name: $('pond-name').value.trim().slice(0, 40) || `Водойма #${state.pondSeq}`,
+      type, depth: $('pond-depth').value, climate: clim, area, eldorado,
+      latlngs: pts.map((p) => [p.lat, p.lng]),
+      pop: generatePopulation((FISH[type] || FISH.lake)[clim] || FISH.lake.temperate, area, eldorado),
+      caught: {}
+    };
+    state.ponds.push(pond);
+    save();
+    renderPond(pond);
+    hide('modal-pond');
+    exitDraw();
+    toast(eldorado
+      ? `✨ «${pond.name}» — Ельдорадо! Надзвичайно багата водойма!`
+      : `Водойму «${pond.name}» створено · ${fmtArea(area)}`, 'good', 4200);
+  });
+
+  // ---------- мої водойми ----------
+  function densityLabel(pond, name) {
+    const total = Object.values(pond.pop).reduce((a, b) => a + b, 0);
+    const n = Object.keys(pond.pop).length;
+    const r = (pond.pop[name] / total) * n;
+    return r >= 1.4 ? ['Багато', 'many'] : r >= 0.6 ? ['Середньо', ''] : ['Рідко', 'rare'];
+  }
+
+  function renderPonds() {
+    const list = $('ponds-list');
+    if (!state.ponds.length) {
+      list.innerHTML = '<li class="empty">Водойм ще немає. Натисни «Окреслити водойму».</li>';
+      return;
+    }
+    list.innerHTML = state.ponds.map((p) => {
+      const chips = Object.keys(p.pop).map((name) => {
+        if (!p.caught[name]) return '<span class="chip unk">??? (не розвідано)</span>';
+        const [lab, cls] = densityLabel(p, name);
+        return `<span class="chip ${cls}">${esc(name)} · ${lab} (піймано ${p.caught[name]})</span>`;
+      }).join('');
+      return `<li>
+        <div class="item-head">
+          <div class="item-main">
+            <div class="item-name">${esc(p.name)} ${p.eldorado ? '<span class="eldo">✨ Ельдорадо</span>' : ''}</div>
+            <div class="item-meta">${TYPE_NAMES[p.type]} · ${DEPTH_NAMES[p.depth]} · ${fmtArea(p.area)}</div>
+          </div>
+          <div class="item-btns">
+            <button type="button" class="btn" data-go="${esc(p.id)}" aria-label="Показати на карті">📍</button>
+            <button type="button" class="btn" data-del="${esc(p.id)}" aria-label="Видалити">🗑</button>
+          </div>
+        </div>
+        <div class="pop">${chips}</div>
+      </li>`;
+    }).join('');
+  }
+
+  function deletePond(id) {
+    const i = state.ponds.findIndex((p) => p.id === id);
+    if (i < 0) return;
+    if (state.castPondId === id && state.mode === 'wait') { clearCast(); state.mode = 'cast'; statusForMode(); resetWaterInfo(); }
+    const l = pondLayers.get(id);
+    if (l) { map.removeLayer(l.poly); map.removeLayer(l.label); pondLayers.delete(id); }
+    state.ponds.splice(i, 1);
+    save();
+    renderPonds();
+    statusForMode();
+  }
+
+  $('btn-ponds').addEventListener('click', () => { renderPonds(); show('modal-ponds'); });
+  $('btn-close-ponds').addEventListener('click', () => hide('modal-ponds'));
+  $('modal-ponds').addEventListener('click', (e) => { if (e.target.id === 'modal-ponds') hide('modal-ponds'); });
+  $('ponds-list').addEventListener('click', (e) => {
+    const go = e.target.closest('[data-go]');
+    if (go) {
+      const l = pondLayers.get(go.dataset.go);
+      if (l) { hide('modal-ponds'); map.fitBounds(l.poly.getBounds(), { maxZoom: 18, padding: [30, 30] }); }
+      return;
+    }
+    const del = e.target.closest('[data-del]');
+    if (!del) return;
+    if (del.classList.contains('armed')) { deletePond(del.dataset.del); return; }
+    del.classList.add('armed');
+    del.textContent = 'Точно?';
+    setTimeout(() => { if (del.isConnected) { del.classList.remove('armed'); del.textContent = '🗑'; } }, 3000);
+  });
+
+  // ---------- магазин ----------
+  function renderShop() {
+    $('shop-balance').textContent = `💰 Баланс: ${state.money.toLocaleString('uk-UA')} · Дальність закиду: ${maxCast()} м`;
+    $('shop-list').innerHTML = RODS.map((r) => {
+      let action;
+      if (r.lvl === state.rod) action = '<span class="rod-on">✔ Ваша</span>';
+      else if (r.lvl < state.rod) action = '<span class="item-meta">Є кращa</span>';
+      else action = `<button type="button" class="btn primary" data-buy="${r.lvl}" ${state.money < r.price ? 'disabled' : ''}>${r.price.toLocaleString('uk-UA')} 💰</button>`;
+      return `<li><div class="item-head">
+        <div class="item-main">
+          <div class="item-name">Рівень ${r.lvl}: ${esc(r.name)}</div>
+          <div class="item-meta">Дальність закиду до ${r.range} м</div>
+        </div>${action}</div></li>`;
+    }).join('');
+  }
+
+  $('btn-shop').addEventListener('click', () => { renderShop(); show('modal-shop'); });
+  $('btn-close-shop').addEventListener('click', () => hide('modal-shop'));
+  $('modal-shop').addEventListener('click', (e) => { if (e.target.id === 'modal-shop') hide('modal-shop'); });
+  $('shop-list').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-buy]');
+    if (!btn) return;
+    const rod = RODS[Number(btn.dataset.buy) - 1];
+    if (!rod || rod.lvl <= state.rod) return;
+    if (state.money < rod.price) { toast('Не вистачає грошей', 'bad'); return; }
+    state.money -= rod.price;
+    state.rod = rod.lvl;
+    save(); updateMoney(); renderShop(); statusForMode();
+    toast(`Куплено: ${rod.name}. Дальність ${rod.range} м`, 'good');
+  });
+
+  // ---------- закид (повністю офлайн: Point-in-Polygon) ----------
+  function cast(latlng) {
     const dist = state.angler.distanceTo(latlng);
     if (dist < 2) { toast('Закидай трохи далі від себе', 'bad'); return; }
-    if (dist > MAX_CAST) {
-      toast(`Занадто далеко: ${Math.round(dist)} м. Максимум ${MAX_CAST} м`, 'bad');
+    const max = maxCast();
+    if (dist > max) {
+      toast(`Не вистачило ${Math.ceil(dist - max)} м (дальність ${max} м). Прокачай вудку в магазині`, 'bad', 4200);
       return;
     }
-    clearCast();
-    state.busy = true;
-    setStatus('Перевіряю, що там: вода чи суша…');
-    let water;
-    try {
-      water = await detectWater(latlng);
-    } catch (e) {
-      state.busy = false;
-      toast('Не вдалося перевірити воду. Спробуй ще раз. Причина: ' + String(e.message).slice(0, 140), 'bad', 6000);
-      statusForMode();
-      return;
-    }
-    state.busy = false;
-    if (state.mode === 'place') return; // користувач встиг змінити місце
-    if (!water) {
-      toast('Тут суша, закидай у воду!', 'bad');
-      statusForMode();
-      return;
-    }
+    const pond = findPond(latlng);
+    if (!pond) { toast(NO_POND_MSG, 'bad', 4500); return; }
 
-    $('water-name').textContent = water.name;
-    const zone = dist < 12 ? 'shallow' : dist < 30 ? 'medium' : 'deep';
-    $('water-type').textContent = `${TYPE_NAMES[water.type]} · ${Math.round(dist)} м · ${ZONE_NAMES[zone]}`;
+    clearCast();
+    $('water-name').textContent = pond.name;
+    $('water-type').textContent =
+      `${TYPE_NAMES[pond.type]} · ${fmtArea(pond.area)} · ${DEPTH_NAMES[pond.depth]} · ${Math.round(dist)} м`;
 
     layers.float = L.marker(latlng, { icon: floatIcon, interactive: false, keyboard: false }).addTo(map);
     layers.line = L.polyline([state.angler, latlng], {
       color: '#fff', weight: 1.5, opacity: 0.7, dashArray: '4 4', interactive: false
     }).addTo(map);
 
+    state.castPondId = pond.id;
     state.mode = 'wait';
     statusForMode();
-    const [a, b] = BITE_TIME[zone];
-    state.biteTimer = setTimeout(
-      () => onBite({ water, zone, lat: latlng.lat }), rand(a, b) * 1000);
+    const [a, b] = BITE_TIME[pond.depth];
+    state.biteTimer = setTimeout(() => onBite(pond, dist), rand(a, b) * (1 + dist / 150) * 1000);
   }
 
   // ---------- клювання ----------
-  function onBite(ctx) {
-    const fish = pickFish(ctx.water.type, ctx.lat, ctx.zone, state.bait);
-    const roll = rollWeight(fish);
-    state.hooked = { fish, ...roll, water: ctx.water };
+  function onBite(pond, dist) {
+    const fish = pickFish(pond, dist, state.bait);
+    const roll = rollWeight(fish, pond);
+    state.hooked = { fish, ...roll, pond };
     const el = layers.float && layers.float.getElement();
     if (el && el.firstChild) el.firstChild.classList.add('bite');
     vibrate([200, 100, 200]);
@@ -355,8 +558,10 @@ out tags;`;
       state.keepnet.push({
         id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
         name: h.fish.name, weight: h.weight, trophy: h.trophy,
-        water: h.water.name, price
+        water: h.pond.name, price
       });
+      const live = state.ponds.find((p) => p.id === h.pond.id);
+      if (live) live.caught[h.fish.name] = (live.caught[h.fish.name] || 0) + 1; // розвідка популяції
       save(); updateCount();
       vibrate(120);
       toast(`${h.trophy ? '🏆 Трофей! ' : '🎣 '}${h.fish.name}, ${fmtKg(h.weight)} · ${price} 💰`, 'good', 4200);
@@ -430,18 +635,18 @@ out tags;`;
 
   // ---------- керування ----------
   $('btn-relocate').addEventListener('click', () => {
-    if (state.fight) return;
+    if (state.fight || state.mode === 'draw') return;
     clearCast();
     if (layers.angler) { map.removeLayer(layers.angler); layers.angler = null; }
     state.angler = null;
     state.mode = 'place';
-    $('water-name').textContent = 'Водойма не вибрана';
-    $('water-type').textContent = 'Постав рибалку на березі';
+    resetWaterInfo();
     statusForMode();
   });
 
   map.on('click', (e) => {
-    if (state.fight || state.busy) return;
+    if (state.fight) return;
+    if (state.mode === 'draw') { draw.pts.push(e.latlng); updateDraw(); return; }
     if (state.mode === 'place') placeAngler(e.latlng);
     else cast(e.latlng);
   });
@@ -479,6 +684,7 @@ out tags;`;
 
   // ---------- старт ----------
   load();
+  state.ponds.forEach(renderPond);
   renderBaits();
   updateMoney();
   updateCount();
