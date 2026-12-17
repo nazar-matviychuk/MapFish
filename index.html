@@ -30,18 +30,56 @@
   <!-- Нижня частина -->
   <div id="bottom">
     <div id="status" class="glass" role="status"></div>
+
+    <!-- Згортана панель наживок / приманок -->
+    <div id="bait-drawer" class="drawer glass" aria-hidden="true">
+      <div class="drawer-inner">
+        <div id="baits" role="radiogroup" aria-label="Наживки та приманки"></div>
+      </div>
+    </div>
+
+    <!-- Язичок наживки + регулятор фрикціону -->
+    <div id="quick-row">
+      <button type="button" id="bait-tab" class="btn bait-tab" aria-expanded="false" aria-controls="bait-drawer" aria-label="Наживки та приманки">
+        <span id="bait-tab-icon">🥖</span>
+        <b id="bait-tab-count">∞</b>
+        <span class="chev" aria-hidden="true">▴</span>
+      </button>
+      <div class="knob-wrap">
+        <div class="knob" data-knob role="slider" tabindex="0" aria-label="Фрикціон" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
+          <svg viewBox="0 0 100 100" aria-hidden="true">
+            <circle class="knob-track" cx="50" cy="50" r="40"/>
+            <circle class="knob-arc" cx="50" cy="50" r="40"/>
+            <circle class="knob-body" cx="50" cy="50" r="29"/>
+            <g class="knob-needle"><circle cx="50" cy="27" r="4.5"/></g>
+          </svg>
+          <div class="knob-val"><b class="knob-num">50</b><small>%</small></div>
+        </div>
+        <span class="knob-cap">Фрикціон</span>
+      </div>
+    </div>
+
     <div id="panel" class="glass">
-      <div id="baits" role="radiogroup" aria-label="Наживка"></div>
       <div id="actions">
+        <button type="button" id="btn-draw" class="btn">🖍 Окреслити водойму</button>
+        <button type="button" id="btn-ponds" class="btn">🌊 Мої водойми</button>
         <button type="button" id="btn-relocate" class="btn">🧭 Змінити місце</button>
         <button type="button" id="btn-keepnet" class="btn primary">🧺 Садок (<span id="keepnet-count">0</span>)</button>
+        <button type="button" id="btn-inventory" class="btn">🎒 Інвентар</button>
+        <button type="button" id="btn-shop" class="btn">🛒 Магазин</button>
+      </div>
+      <div id="draw-actions">
+        <button type="button" id="btn-draw-undo" class="btn">↶ Назад</button>
+        <button type="button" id="btn-draw-reset" class="btn">Скинути</button>
+        <button type="button" id="btn-draw-exit" class="btn">✕ Вийти</button>
+        <button type="button" id="btn-draw-done" class="btn primary">✔ Готово</button>
       </div>
     </div>
   </div>
 
   <div id="toast" role="alert"></div>
 
-  <!-- Модальне вікно садка -->
+  <!-- Садок -->
   <div id="modal-keepnet" class="modal" hidden>
     <div class="modal-card glass">
       <div class="modal-head">
@@ -54,16 +92,124 @@
     </div>
   </div>
 
+  <!-- Створення водойми -->
+  <div id="modal-pond" class="modal" hidden>
+    <div class="modal-card glass">
+      <div class="modal-head"><h2>Нова водойма</h2></div>
+      <div id="pond-area" class="big-area"></div>
+      <label class="field">Назва
+        <input id="pond-name" type="text" maxlength="40" autocomplete="off">
+      </label>
+      <label class="field">Тип
+        <select id="pond-type">
+          <option value="lake">Озеро / Ставок</option>
+          <option value="river">Річка</option>
+          <option value="sea">Море</option>
+        </select>
+      </label>
+      <label class="field">Глибина
+        <select id="pond-depth">
+          <option value="shallow">Мілка</option>
+          <option value="medium" selected>Середня</option>
+          <option value="deep">Глибока</option>
+        </select>
+      </label>
+      <div class="btn-row">
+        <button type="button" id="btn-pond-cancel" class="btn">Назад</button>
+        <button type="button" id="btn-pond-create" class="btn primary">Створити</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Мої водойми -->
+  <div id="modal-ponds" class="modal" hidden>
+    <div class="modal-card glass">
+      <div class="modal-head">
+        <h2>Мої водойми</h2>
+        <button type="button" id="btn-close-ponds" class="btn" aria-label="Закрити">✕</button>
+      </div>
+      <ul id="ponds-list" class="list"></ul>
+    </div>
+  </div>
+
+  <!-- Магазин: 4 вкладки -->
+  <div id="modal-shop" class="modal" hidden>
+    <div class="modal-card glass">
+      <div class="modal-head">
+        <h2>Магазин</h2>
+        <button type="button" id="btn-close-shop" class="btn" aria-label="Закрити">✕</button>
+      </div>
+      <div id="shop-balance"></div>
+      <div id="shop-tabs" class="tabs" role="tablist" aria-label="Розділи магазину">
+        <button type="button" class="btn tab-btn" role="tab" data-tab="rods" aria-selected="true">🎣 Вудилища</button>
+        <button type="button" class="btn tab-btn" role="tab" data-tab="reels" aria-selected="false">⚙️ Котушки</button>
+        <button type="button" class="btn tab-btn" role="tab" data-tab="lines" aria-selected="false">🧵 Ліски</button>
+        <button type="button" class="btn tab-btn" role="tab" data-tab="baits" aria-selected="false">🪱 Наживки і приманки</button>
+      </div>
+      <ul id="shop-list" class="list"></ul>
+    </div>
+  </div>
+
+  <!-- Інвентар / збірка снасті -->
+  <div id="modal-inventory" class="modal" hidden>
+    <div class="modal-card glass">
+      <div class="modal-head">
+        <h2>Інвентар</h2>
+        <button type="button" id="btn-close-inventory" class="btn" aria-label="Закрити">✕</button>
+      </div>
+      <div id="gear-slots" class="slots"></div>
+      <div id="gear-summary"></div>
+      <h3 class="subhead">Куплені предмети</h3>
+      <ul id="inv-list" class="list"></ul>
+    </div>
+  </div>
+
   <!-- Мінігра виважування -->
   <div id="fight" class="overlay" hidden>
     <div class="fight-card glass">
       <div id="fight-title">Клює! Щось є на гачку</div>
-      <label class="bar-label">Натяг волосіні <span id="tension-text">35%</span></label>
-      <div class="bar tension"><div id="tension-fill"></div></div>
-      <label class="bar-label">Витягування <span id="progress-text">20%</span></label>
-      <div class="bar progress"><div id="progress-fill"></div></div>
-      <button type="button" id="btn-pull" class="pull">ТЯГНУТИ</button>
-      <p class="fight-hint">Тримай, щоб тягнути. Відпускай, коли натяг червоний.</p>
+      <div class="fish-stats">
+        <span>Сила риби: <b id="fish-force">0</b> кг</span>
+        <span>Гальмо: <b id="fight-brake">0</b> кг</span>
+      </div>
+
+      <label class="bar-label">Енергія риби <span id="energy-text">100%</span></label>
+      <div class="bar energy"><div id="energy-fill"></div></div>
+
+      <label class="bar-label">До берега <span id="dist-text">0 м</span></label>
+      <div class="bar progress"><div id="dist-fill"></div></div>
+
+      <div class="loads" aria-label="Навантаження снасті">
+        <div class="load" id="load-rod">
+          <span class="load-label">🎣 Вудилище <em id="load-rod-text">0%</em></span>
+          <div class="bar small"><div id="load-rod-fill"></div></div>
+        </div>
+        <div class="load" id="load-reel">
+          <span class="load-label">⚙️ Котушка <em id="load-reel-text">0%</em></span>
+          <div class="bar small"><div id="load-reel-fill"></div></div>
+        </div>
+        <div class="load" id="load-line">
+          <span class="load-label">🧵 Ліска <em id="load-line-text">0%</em></span>
+          <div class="bar small"><div id="load-line-fill"></div></div>
+        </div>
+      </div>
+
+      <div class="fight-controls">
+        <div class="knob-wrap">
+          <div class="knob lg" data-knob role="slider" tabindex="0" aria-label="Фрикціон" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
+            <svg viewBox="0 0 100 100" aria-hidden="true">
+              <circle class="knob-track" cx="50" cy="50" r="40"/>
+              <circle class="knob-arc" cx="50" cy="50" r="40"/>
+              <circle class="knob-body" cx="50" cy="50" r="29"/>
+              <g class="knob-needle"><circle cx="50" cy="27" r="4.5"/></g>
+            </svg>
+            <div class="knob-val"><b class="knob-num">50</b><small>%</small></div>
+          </div>
+          <span class="knob-cap">Фрикціон</span>
+        </div>
+        <button type="button" id="btn-pull" class="pull">ТЯГНУТИ</button>
+      </div>
+      <p class="fight-hint">Тримай «Тягнути», щоб крутити котушку. Не перевантажуй слабку ланку.</p>
     </div>
   </div>
 
